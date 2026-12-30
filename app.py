@@ -78,7 +78,7 @@ def bgr_to_pixmap(frame: np.ndarray, w: int, h: int) -> QPixmap:
     rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
     fh, fw, ch = rgb.shape
     qimg = QImage(rgb.data, fw, fh, ch * fw, QImage.Format_RGB888)
-    return QPixmap.fromImage(qimg).scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+    return QPixmap.fromImage(qimg).scaled(w, h, Qt.KeepAspectRatio, Qt.FastTransformation)
 
 
 def make_standby(title: str = "3D AI PRO CAM", sub: str = "Load Photo or Load Video") -> np.ndarray:
@@ -166,6 +166,7 @@ class ProCamStudioV6(QMainWindow):
 
         self.cap = None
         self.use_webcam = False
+        self.cam_fail_count = 0
         self.video_cap = None
         self.video_path = None
         self.video_total_frames = 0
@@ -517,14 +518,24 @@ class ProCamStudioV6(QMainWindow):
             if not cap.isOpened():
                 cap = cv2.VideoCapture(0)
             if cap.isOpened():
+                try:
+                    cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+                    cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+                    cap.set(cv2.CAP_PROP_FRAME_WIDTH, OUT_W)
+                    cap.set(cv2.CAP_PROP_FRAME_HEIGHT, OUT_H)
+                    cap.set(cv2.CAP_PROP_FPS, FPS)
+                except Exception:
+                    pass
                 self.cap = cap
                 self.use_webcam = True
+                self.cam_fail_count = 0
                 self.btn_cam.setText("Webcam ON")
             else:
                 self.btn_cam.setChecked(False)
                 QMessageBox.information(self, "Webcam", "ওয়েবক্যাম পাওয়া যায়নি। Slot-এ ছবি বা ভিডিও লোড করুন।")
         else:
             self.use_webcam = False
+            self.cam_fail_count = 0
             if self.cap is not None:
                 try:
                     self.cap.release()
@@ -589,7 +600,22 @@ class ProCamStudioV6(QMainWindow):
             if self.use_webcam and self.cap is not None:
                 ok, cf = self.cap.read()
                 if ok and cf is not None:
-                    frame = cv2.resize(cf, (OUT_W, OUT_H))
+                    self.cam_fail_count = 0
+                    frame = cv2.resize(cf, (OUT_W, OUT_H), interpolation=cv2.INTER_LINEAR)
+                else:
+                    self.cam_fail_count += 1
+                    if self.cam_fail_count >= 15:
+                        self.use_webcam = False
+                        try:
+                            self.cap.release()
+                        except Exception:
+                            pass
+                        self.cap = None
+                        self.btn_cam.blockSignals(True)
+                        self.btn_cam.setChecked(False)
+                        self.btn_cam.blockSignals(False)
+                        self.btn_cam.setText("Webcam OFF")
+                        self.status.setText("Webcam disconnected (auto-reset)")
 
             if frame is None:
                 slot = self.slots[self.active_slot]
