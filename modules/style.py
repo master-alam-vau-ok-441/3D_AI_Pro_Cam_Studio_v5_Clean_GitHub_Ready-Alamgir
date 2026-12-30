@@ -1,4 +1,4 @@
-STUDIO_V5_QSS = """
+STUDIO_V6_QSS = """
 QMainWindow, QWidget {
     background-color: #f3f5f8;
     color: #0f172a;
