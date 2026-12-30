@@ -20,6 +20,12 @@ https://github.com/<https://github.com/master-alam-vau-ok-441>/<https://github.c
 
 # 3D AI Pro Cam Studio (GitHub Auto-Build EXE)
 
+# 3D AI Pro Cam Studio v6 (Photo + Video Upload)
+
+- স্লটে **Load Photo** এবং **Load Video** (`.mp4`, `.avi`, `.mov`, `.mkv`, `.webm`) সাপোর্ট
+- ভিডিও প্লে/পজ, স্লাইডার সিক, ও অটো-লুপ প্লেব্যাক
+- OBS Virtual Camera Auto-Fallback (640x480@24, 1280x720@30, 640x480@30)
+- PyInstaller freeze-safe OpenCV Haar cascade lookup
 
 
 # FUCK BOY TERA PAPA ALAMGIR
