@@ -1,0 +1,31 @@
+name: Build 3D AI Pro Cam Windows EXE
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+      - run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+      - run: pyinstaller --clean --noconfirm 3D_AI_Pro_Cam.spec
+      - shell: pwsh
+        run: |
+          if (-not (Test-Path "dist\3D_AI_Pro_Cam\3D_AI_Pro_Cam.exe")) {
+            throw "Build failed: 3D_AI_Pro_Cam.exe not found"
+          }
+          Compress-Archive -Path "dist\3D_AI_Pro_Cam\*" -DestinationPath "3D_AI_Pro_Cam-Windows-x64.zip" -Force
+      - uses: actions/upload-artifact@v4
+        with:
+          name: 3D_AI_Pro_Cam-Windows-x64
+          path: 3D_AI_Pro_Cam-Windows-x64.zip
+          if-no-files-found: error
