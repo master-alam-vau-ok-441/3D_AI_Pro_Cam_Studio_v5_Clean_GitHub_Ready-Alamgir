@@ -41,7 +41,7 @@ from modules.effects import (
     draw_text_overlay,
 )
 from modules.liveness import LivenessVerifier
-from modules.style import STUDIO_V5_QSS
+from modules.style import STUDIO_V6_QSS
 from modules.vcam import SafeVirtualCamera
 
 APP_NAME = "3D_AI_Pro_Cam"
@@ -81,11 +81,11 @@ def bgr_to_pixmap(frame: np.ndarray, w: int, h: int) -> QPixmap:
     return QPixmap.fromImage(qimg).scaled(w, h, Qt.KeepAspectRatio, Qt.SmoothTransformation)
 
 
-def make_standby(title: str = "3D AI PRO CAM", sub: str = "Click + or Load Photo") -> np.ndarray:
+def make_standby(title: str = "3D AI PRO CAM", sub: str = "Load Photo or Load Video") -> np.ndarray:
     c = np.full((OUT_H, OUT_W, 3), (38, 44, 54), dtype=np.uint8)
     cv2.rectangle(c, (16, 16), (OUT_W - 16, OUT_H - 16), (110, 125, 145), 2)
     cv2.putText(c, title, (160, OUT_H // 2 - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.95, (241, 245, 249), 2, cv2.LINE_AA)
-    cv2.putText(c, sub, (175, OUT_H // 2 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (148, 163, 184), 1, cv2.LINE_AA)
+    cv2.putText(c, sub, (170, OUT_H // 2 + 28), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (148, 163, 184), 1, cv2.LINE_AA)
     return c
 
 
@@ -96,6 +96,7 @@ class SlotCard(QFrame):
         self.on_select = on_select
         self.on_add = on_add
         self.img = None
+        self.media_type = "image"
         self.label_text = f"Slot {index + 1}"
         self.setObjectName("Panel")
 
@@ -120,8 +121,9 @@ class SlotCard(QFrame):
         row.addWidget(btn_load)
         lay.addLayout(row)
 
-    def set_image(self, img, name: str = ""):
+    def set_image(self, img, name: str = "", media_type: str = "image"):
         self.img = img
+        self.media_type = media_type
         if name:
             self.label_text = name
         if img is not None:
@@ -132,11 +134,12 @@ class SlotCard(QFrame):
 
     def set_live(self, live: bool):
         if live:
-            self.badge.setText("LIVE")
+            self.badge.setText("VID LIVE" if self.media_type == "video" else "LIVE")
             self.badge.setStyleSheet("font-size:10px;font-weight:700;padding:2px 6px;border-radius:3px;background:#16a34a;color:#ffffff;")
             self.setStyleSheet("QFrame#Panel { border: 2px solid #16a34a; }")
         else:
-            self.badge.setText(self.label_text[:10])
+            prefix = "[V] " if self.media_type == "video" else ""
+            self.badge.setText((prefix + self.label_text)[:12])
             self.badge.setStyleSheet("font-size:10px;font-weight:700;padding:2px 6px;border-radius:3px;background:#e2e8f0;color:#334155;")
             self.setStyleSheet("")
 
@@ -146,10 +149,10 @@ class SlotCard(QFrame):
         super().mousePressEvent(event)
 
 
-class ProCamStudioV5(QMainWindow):
+class ProCamStudioV6(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("3D AI Pro Cam Studio v5 (OBS Auto-Fallback)")
+        self.setWindowTitle("3D AI Pro Cam Studio v6 (Photo + Video Upload + OBS Safe)")
         self.resize(1360, 830)
 
         try:
@@ -163,6 +166,13 @@ class ProCamStudioV5(QMainWindow):
 
         self.cap = None
         self.use_webcam = False
+        self.video_cap = None
+        self.video_path = None
+        self.video_total_frames = 0
+        self.video_fps = float(FPS)
+        self.video_frame_idx = 0
+        self.last_video_frame = None
+
         self.bg_img = None
         self.current_frame = make_standby()
         self.phase = 0.0
@@ -173,7 +183,7 @@ class ProCamStudioV5(QMainWindow):
         self._in_tick = False
 
         self.active_slot = 0
-        self.slots = [(None, f"Slot {i+1}") for i in range(6)]
+        self.slots = [{"type": "empty", "img": None, "path": None, "name": f"Slot {i+1}"} for i in range(6)]
         self.slot_cards = []
 
         self.current_effect = "Normal"
@@ -238,6 +248,7 @@ class ProCamStudioV5(QMainWindow):
         c_row = QHBoxLayout()
         for label, cb in [
             ("Load Photo", lambda: self._load_slot(self.active_slot)),
+            ("Load Video", lambda: self._load_video_slot(self.active_slot)),
             ("Load BG", self._load_bg),
             ("Snapshot", self._snap),
         ]:
@@ -254,10 +265,10 @@ class ProCamStudioV5(QMainWindow):
         g_panel = QFrame()
         g_panel.setObjectName("Panel")
         g_lay = QVBoxLayout(g_panel)
-        g_lay.addWidget(QLabel("Scene Slots (Click to switch LIVE)"))
+        g_lay.addWidget(QLabel("Scene Slots (Photo / Video - Click LIVE)"))
         grid = QGridLayout()
         for i in range(6):
-            card = SlotCard(i, self._switch_slot, self._load_slot)
+            card = SlotCard(i, self._switch_slot, self._load_media_dialog)
             card.set_live(i == self.active_slot)
             self.slot_cards.append(card)
             grid.addWidget(card, i // 2, i % 2)
@@ -292,7 +303,7 @@ class ProCamStudioV5(QMainWindow):
         for t in ["Image", "Audio", "Playlist", "Trans", "Text", "Draw", "Time"]:
             m_row.addWidget(QPushButton(t))
         m_row.addStretch()
-        self.status = QLabel("Ready (v5 OBS Safe)")
+        self.status = QLabel("Ready (v6 Photo + Video)")
         self.status.setStyleSheet("color:#15803d;font-weight:700;")
         m_row.addWidget(self.status)
         b_lay.addLayout(m_row)
@@ -310,6 +321,7 @@ class ProCamStudioV5(QMainWindow):
         self.btn_loop.toggled.connect(lambda v: (setattr(self, "loop_playlist", v), self.btn_loop.setText(f"Loop: {'ON' if v else 'OFF'}")))
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, 30)
+        self.slider.sliderMoved.connect(self._seek_video)
         self.lbl_time = QLabel("0:00 / 0:30")
         for w in (self.btn_play, b_prev, b_next, self.btn_loop):
             p_row.addWidget(w)
@@ -393,26 +405,103 @@ class ProCamStudioV5(QMainWindow):
         l.addStretch()
         return w
 
+    def _release_video(self):
+        if self.video_cap is not None:
+            try:
+                self.video_cap.release()
+            except Exception:
+                pass
+            self.video_cap = None
+        self.video_path = None
+        self.video_total_frames = 0
+        self.video_frame_idx = 0
+        self.last_video_frame = None
+
+    def _open_video_file(self, path: str) -> bool:
+        self._release_video()
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            return False
+        self.video_cap = cap
+        self.video_path = path
+        self.video_total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+        fps = float(cap.get(cv2.CAP_PROP_FPS) or FPS)
+        self.video_fps = fps if fps > 0 else float(FPS)
+        self.video_frame_idx = 0
+        dur = max(1, int(self.video_total_frames / self.video_fps)) if self.video_total_frames > 0 else 30
+        self.slider.setRange(0, dur)
+        self.slider.setValue(0)
+        self.lbl_time.setText(f"0:00 / {dur // 60}:{dur % 60:02d}")
+        return True
+
+    def _seek_video(self, sec: int):
+        if self.video_cap is not None and self.video_total_frames > 0:
+            target = int(sec * self.video_fps)
+            self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, max(0, min(self.video_total_frames - 1, target)))
+            self.video_frame_idx = target
+
     def _switch_slot(self, idx: int):
         self.active_slot = idx
+        slot = self.slots[idx]
+        if slot["type"] == "video" and slot["path"] and os.path.exists(slot["path"]):
+            self._open_video_file(slot["path"])
+        else:
+            self._release_video()
+            self.slider.setRange(0, 30)
         for i, c in enumerate(self.slot_cards):
             c.set_live(i == idx)
-        self.status.setText(f"LIVE Slot {idx + 1}")
+        self.status.setText(f"LIVE Slot {idx + 1} ({slot['type'].upper()})")
 
     def _toggle_play(self):
         self.playing = not self.playing
         self.btn_play.setText("Pause" if self.playing else "Play")
 
-    def _load_slot(self, idx: int):
-        path, _ = QFileDialog.getOpenFileName(self, "Select Photo", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+    def _load_media_dialog(self, idx: int):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Photo or Video",
+            "",
+            "Media Files (*.png *.jpg *.jpeg *.bmp *.webp *.mp4 *.avi *.mov *.mkv *.webm);;Images (*.png *.jpg *.jpeg *.bmp *.webp);;Videos (*.mp4 *.avi *.mov *.mkv *.webm)",
+        )
         if not path:
             return
+        ext = Path(path).suffix.lower()
+        if ext in {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}:
+            self._apply_video_to_slot(idx, path)
+        else:
+            self._apply_image_to_slot(idx, path)
+
+    def _load_slot(self, idx: int):
+        path, _ = QFileDialog.getOpenFileName(self, "Select Photo", "", "Images (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if path:
+            self._apply_image_to_slot(idx, path)
+
+    def _load_video_slot(self, idx: int):
+        path, _ = QFileDialog.getOpenFileName(self, "Select Video", "", "Videos (*.mp4 *.avi *.mov *.mkv *.webm *.m4v)")
+        if path:
+            self._apply_video_to_slot(idx, path)
+
+    def _apply_image_to_slot(self, idx: int, path: str):
         img = cv2.imread(path)
         if img is not None:
             name = Path(path).stem
-            self.slots[idx] = (img, name)
-            self.slot_cards[idx].set_image(img, name)
+            self.slots[idx] = {"type": "image", "img": img, "path": path, "name": name}
+            self.slot_cards[idx].set_image(img, name, media_type="image")
             self._switch_slot(idx)
+
+    def _apply_video_to_slot(self, idx: int, path: str):
+        cap = cv2.VideoCapture(path)
+        if not cap.isOpened():
+            QMessageBox.warning(self, "Video Error", "ভিডিও ফাইলটি খোলা যায়নি।")
+            return
+        ok, thumb = cap.read()
+        cap.release()
+        if not ok or thumb is None:
+            thumb = make_standby("VIDEO", Path(path).name[:18])
+        name = Path(path).stem
+        self.slots[idx] = {"type": "video", "img": thumb, "path": path, "name": name}
+        self.slot_cards[idx].set_image(thumb, name, media_type="video")
+        self._switch_slot(idx)
 
     def _load_bg(self):
         path, _ = QFileDialog.getOpenFileName(self, "Select Background", "", "Images (*.png *.jpg *.jpeg *.bmp)")
@@ -433,7 +522,7 @@ class ProCamStudioV5(QMainWindow):
                 self.btn_cam.setText("Webcam ON")
             else:
                 self.btn_cam.setChecked(False)
-                QMessageBox.information(self, "Webcam", "ওয়েবক্যাম পাওয়া যায়নি। Slot-এ ছবি লোড করুন।")
+                QMessageBox.information(self, "Webcam", "ওয়েবক্যাম পাওয়া যায়নি। Slot-এ ছবি বা ভিডিও লোড করুন।")
         else:
             self.use_webcam = False
             if self.cap is not None:
@@ -496,12 +585,6 @@ class ProCamStudioV5(QMainWindow):
             return
         self._in_tick = True
         try:
-            if self.playing:
-                self.phase += 0.05
-                sec = int(self.phase) % 31
-                self.slider.setValue(sec)
-                self.lbl_time.setText(f"0:{sec:02d} / 0:30")
-
             frame = None
             if self.use_webcam and self.cap is not None:
                 ok, cf = self.cap.read()
@@ -509,14 +592,37 @@ class ProCamStudioV5(QMainWindow):
                     frame = cv2.resize(cf, (OUT_W, OUT_H))
 
             if frame is None:
-                img, _ = self.slots[self.active_slot]
-                if img is not None:
+                slot = self.slots[self.active_slot]
+                if slot["type"] == "video" and self.video_cap is not None:
+                    if self.playing:
+                        ok, vf = self.video_cap.read()
+                        if not ok or vf is None:
+                            if self.loop_playlist:
+                                self.video_cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                                self.video_frame_idx = 0
+                                ok, vf = self.video_cap.read()
+                            else:
+                                vf = self.last_video_frame
+                        if ok and vf is not None:
+                            self.last_video_frame = cv2.resize(vf, (OUT_W, OUT_H))
+                            self.video_frame_idx += 1
+                            cur_sec = int(self.video_frame_idx / max(1.0, self.video_fps))
+                            tot_sec = max(1, int(self.video_total_frames / max(1.0, self.video_fps))) if self.video_total_frames > 0 else 30
+                            self.slider.setValue(min(self.slider.maximum(), cur_sec))
+                            self.lbl_time.setText(f"{cur_sec // 60}:{cur_sec % 60:02d} / {tot_sec // 60}:{tot_sec % 60:02d}")
+                    frame = self.last_video_frame if self.last_video_frame is not None else slot["img"]
+                elif slot["type"] == "image" and slot["img"] is not None:
+                    if self.playing:
+                        self.phase += 0.05
+                        sec = int(self.phase) % 31
+                        self.slider.setValue(sec)
+                        self.lbl_time.setText(f"0:{sec:02d} / 0:30")
                     if self.chk_live.isChecked():
-                        frame = self.liveness.render_frame(img, OUT_W, OUT_H, True)
+                        frame = self.liveness.render_frame(slot["img"], OUT_W, OUT_H, True)
                     else:
-                        frame = animate_image_to_frame(img, self.current_motion, self.phase, OUT_W, OUT_H)
+                        frame = animate_image_to_frame(slot["img"], self.current_motion, self.phase, OUT_W, OUT_H)
                 else:
-                    frame = make_standby(f"SLOT {self.active_slot + 1}", "Click Load to insert photo")
+                    frame = make_standby(f"SLOT {self.active_slot + 1}", "Click Load Photo or Load Video")
 
             frame = apply_background(frame, self.bg_img, self.bg_mode, self.bg_alpha)
             frame = self.ai_engine.process(frame, self.current_ai)
@@ -544,6 +650,7 @@ class ProCamStudioV5(QMainWindow):
         try:
             self.timer.stop()
             self.vcam.stop()
+            self._release_video()
             if self.cap is not None:
                 self.cap.release()
             if self.writer is not None:
@@ -556,8 +663,8 @@ class ProCamStudioV5(QMainWindow):
 def main():
     install_exception_hook()
     app = QApplication(sys.argv)
-    app.setStyleSheet(STUDIO_V5_QSS)
-    win = ProCamStudioV5()
+    app.setStyleSheet(STUDIO_V6_QSS)
+    win = ProCamStudioV6()
     win.show()
     sys.exit(app.exec())
 
